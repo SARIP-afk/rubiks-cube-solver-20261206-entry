@@ -1,3 +1,45 @@
+#ifndef D_L1MIN
+#define D_L1MIN 10
+#endif
+#ifndef ITERS
+#define ITERS 3
+#endif
+#ifndef ROUNDS_D
+#define ROUNDS_D 0
+#endif
+#ifndef PROBE_D
+#define PROBE_D 30000
+#endif
+#ifndef D_MINLEN
+#define D_MINLEN 18
+#endif
+#ifndef MAXDEPTH_A
+#define MAXDEPTH_A 21
+#endif
+#ifndef ST_VIEW
+#define ST_VIEW 8000000LL
+#endif
+#ifndef LENGTH1MIN
+#define LENGTH1MIN 0
+#endif
+#ifndef PROBE_A
+#define PROBE_A 12000
+#endif
+#ifndef ST_MINLEN
+#define ST_MINLEN 19
+#endif
+#ifndef ST_CAP
+#define ST_CAP 44000000LL
+#endif
+#ifndef ROUNDS_C
+#define ROUNDS_C 2
+#endif
+#ifndef PROBE_C
+#define PROBE_C 15000
+#endif
+#ifndef C_MINLEN
+#define C_MINLEN 17
+#endif
 // Rubik's Cube solver for make.fun rubiks-cube-solver-01-run-20261206.
 //
 // Two deterministic searches in one C core, compiled to WebAssembly and
@@ -21,15 +63,26 @@ typedef unsigned long size_t;
 void *memcpy(void *dst,const void *src,size_t n){unsigned char *d=dst;const unsigned char *s=src;for(size_t i=0;i<n;i++)d[i]=s[i];return dst;}
 void *memset(void *dst,int v,size_t n){unsigned char *d=dst;for(size_t i=0;i<n;i++)d[i]=(unsigned char)v;return dst;}
 int strcmp(const char *a,const char *b){while(*a&&*a==*b){a++;b++;}return (unsigned char)*a-(unsigned char)*b;}
+int memcmp(const void *a,const void *b,size_t n){const unsigned char *x=a,*y=b;for(size_t i=0;i<n;i++)if(x[i]!=y[i])return x[i]-y[i];return 0;}
 #else
 #include <string.h>
 #endif
 
+#ifndef USE_TWST_FLIP_PRUN
 #define USE_TWST_FLIP_PRUN 1
+#endif
+#ifndef MAX_PRE_MOVES
 #define MAX_PRE_MOVES 20
+#endif
+#ifndef TRY_INVERSE
 #define TRY_INVERSE 1
+#endif
+#ifndef TRY_THREE_AXES
 #define TRY_THREE_AXES 1
+#endif
+#ifndef USE_CONJ_PRUN
 #define USE_CONJ_PRUN 1
+#endif
 #ifndef MIN_P1LENGTH_PRE
 #define MIN_P1LENGTH_PRE 7
 #endif
@@ -558,6 +611,37 @@ static int phase1(Search *s,CoordCube *node,int maxl,int lm){
       return 1;
     }
   }
+#ifdef SORT_P1
+  {
+    int candM[18],candP[18],nc=0;
+    CoordCube candN[18];
+    for(int ai=0;ai<6;ai++){int axis=g_axisOrder[ai];
+      if(axis==lm||axis==lm-9)continue;
+      for(int power=0;power<3;power++){
+        int m=axis+power;
+        if(s->isRec&&m!=s->move[s->depth1-maxl])continue;
+        CoordCube tmp;
+        int prun=coord_doMovePrun(&tmp,node,m);
+        if(prun>=maxl)continue;
+        prun=coord_doMovePrunConj(&tmp,node,m);
+        if(prun>=maxl)continue;
+        int j=nc;
+        while(j>0&&candP[j-1]>prun){candM[j]=candM[j-1];candP[j]=candP[j-1];candN[j]=candN[j-1];j--;}
+        candM[j]=m;candP[j]=prun;candN[j]=tmp;nc++;
+      }
+    }
+    for(int k=0;k<nc;k++){
+      int m=candM[k];
+      s->nodeUD[maxl]=candN[k];
+      s->move[s->depth1-maxl]=m;
+      if(s->depth1-maxl<s->valid1)s->valid1=s->depth1-maxl;
+      int ret=phase1(s,&s->nodeUD[maxl],maxl-1,m-m%3);
+      if(ret==0)return 0;
+      else if(ret==2)break;
+    }
+    return 1;
+  }
+#else
   for(int ai=0;ai<6;ai++){int axis=g_axisOrder[ai];
     if(axis==lm||axis==lm-9)continue;
     for(int power=0;power<3;power++){
@@ -577,6 +661,7 @@ static int phase1(Search *s,CoordCube *node,int maxl,int lm){
     }
   }
   return 1;
+#endif
 }
 static int phase1PreMoves(Search *s,int maxl,int lm,const CubieCube *cc){
   if(maxl==s->maxPreMoves-1&&lm>=0&&(s->lastFilter>>lm&1)!=0)return 1;
@@ -640,7 +725,7 @@ static void initSearch(Search *s){
   }
 }
 static void m2p_init(void);
-static int g_length1Min=0;
+static int g_length1Min=LENGTH1MIN;
 static int m2p_solution(Search *s,const char *facelets,int maxDepth,long probeMax,long probeMin){
   s->length1Min=g_length1Min;
   m2p_init();
@@ -1353,10 +1438,21 @@ static long long spent_nodes,budget_nodes;
 static int stop_search;
 static const View *cur_view;
 
+#ifdef P2_TT
+#define P2_TT_SIZE (1<<21)
+static uint64_t p2_tt[P2_TT_SIZE];
+static uint32_t p2_tt_gen[P2_TT_SIZE];
+static uint32_t p2_gen=1;
+#endif
 static int phase2_dfs(int depth,int togo,int urtodf,int urftodlf,int frtobr,int parity,int last){
   if(++spent_nodes>budget_nodes){stop_search=1;return 0;}
   if(togo==0)return urtodf==0&&urftodlf==0&&frtobr==0&&parity==0;
   if(dist2(urtodf,urftodlf,frtobr,parity)>togo)return 0;
+#ifdef P2_TT
+  uint64_t key=((uint64_t)urtodf<<42)|((uint64_t)urftodlf<<24)|((uint64_t)frtobr<<8)|((uint64_t)parity<<7)|((uint64_t)togo<<3)|(uint64_t)last;
+  uint32_t h=(uint32_t)(key*0x9E3779B97F4A7C15ULL>>43)&(P2_TT_SIZE-1);
+  if(p2_tt_gen[h]==p2_gen&&p2_tt[h]==key)return 0;
+#endif
   int n=NEXT2N[last];
   for(int k=0;k<n;k++){
     int m=NEXT2[last][k];
@@ -1365,6 +1461,9 @@ static int phase2_dfs(int depth,int togo,int urtodf,int urftodlf,int frtobr,int 
                   frtobrMove[frtobr*18+m],PARITY_MOVE[parity][m],m/3))return 1;
     if(stop_search)return 0;
   }
+#ifdef P2_TT
+  p2_tt[h]=key;p2_tt_gen[h]=p2_gen;
+#endif
   return 0;
 }
 // try phase2 after path[0..d1); total < best_len (improve mode) or <= L (target mode if L>0)
@@ -1435,10 +1534,17 @@ static int g_d1min=0;
 static int search_total(const View *v,int L,long long budget,int d1max){
   cur_view=v;
   spent_nodes=0;budget_nodes=budget;stop_search=0;
+#ifdef P2_TT
+  p2_gen++;
+#endif
   best_len=L+1;
   int d1min=dist1(v->flip,v->twist,v->slice); if(g_d1min>d1min)d1min=g_d1min;
   int hi=d1max<L?d1max:L;
+#ifdef D1_DESC
+  for(int d1=hi;d1>=d1min;d1--){
+#else
   for(int d1=d1min;d1<=hi;d1++){
+#endif
     if(phase1_dfs(0,d1,v->flip,v->twist,v->slice,6,L))return best_len;
     if(stop_search)break;
   }
@@ -1499,13 +1605,14 @@ static int st_try_view(int i,const char *facelets,int L,int view,long long budge
 // round-robin views across cubes whose bestLen==targetLen+1 (or >=minLen if targetLen<0)
 static void st_stage(int n,int minLen,long long nodeCap){
   static const int viewOrder[6]={1,2,0,4,5,3};
+  long long startUsed=st_nodes_used;
   for(int vi=0;vi<6;vi++){
     for(int i=0;i<n;i++){
-      if(st_nodes_used>=nodeCap)return;
+      if(st_nodes_used-startUsed>=nodeCap)return;
       if(bestLenArr[i]>=minLen&&bestLenArr[i]<99){
         char facelets[55];memcpy(facelets,inbuf+i*55,54);facelets[54]=0;
-        long long budget=nodeCap-st_nodes_used;
-        if(budget>8000000LL)budget=8000000LL;
+        long long budget=nodeCap-(st_nodes_used-startUsed);
+        if(budget>ST_VIEW)budget=ST_VIEW;
         st_try_view(i,facelets,bestLenArr[i]-1,viewOrder[vi],budget);
       }
     }
@@ -1522,25 +1629,44 @@ int solve_all(int n){
     bestLenArr[i]=99;outlen[i]=0;
     search_init(&searches[i]);
     char facelets[55];memcpy(facelets,inbuf+i*55,54);facelets[54]=0;
-    m2p_solution(&searches[i],facelets,21,12000,12000);
+    m2p_solution(&searches[i],facelets,MAXDEPTH_A,PROBE_A,PROBE_A);
     record_min2phase(i);
   }
   STAGE_LOG("stageA");
-  // Stage B: search_total improvement for len>=19
+  // Stages B/C/D loop: search_total + min2phase continuation + restarts,
+  // repeated while anything improves (deterministic budgets only).
   st_nodes_used=0;
-  st_stage(n,19,44000000LL);
-  STAGE_LOG("stageB");
-  // Stage C: extra min2phase probes for still-long cubes
-  for(int round=0;round<2;round++){
+  for(int iter=0;iter<ITERS;iter++){
+    int before=0;
+    for(int i=0;i<n;i++)before+=bestLenArr[i];
+    st_stage(n,ST_MINLEN,ST_CAP);
     for(int i=0;i<n;i++){
-      if(bestLenArr[i]>17&&bestLenArr[i]<99){
-        m2p_next(&searches[i],15000,15000);
+      if(bestLenArr[i]>C_MINLEN&&bestLenArr[i]<99){
+        m2p_next(&searches[i],PROBE_C,PROBE_C);
         record_min2phase(i);
       }
     }
+    if(ROUNDS_D>0){
+      static const int orders[8][6]={
+        {0,3,6,9,12,15},{15,12,9,6,3,0},{6,0,12,3,15,9},{9,15,3,12,0,6},
+        {3,9,15,0,6,12},{12,6,0,15,9,3},{15,3,9,0,12,6},{6,12,15,3,0,9}};
+      for(int k=0;k<6;k++)g_axisOrder[k]=orders[iter%8][k];
+      for(int i=0;i<n;i++){
+        if(bestLenArr[i]>=D_MINLEN&&bestLenArr[i]<99){
+          char facelets[55];memcpy(facelets,inbuf+i*55,54);facelets[54]=0;
+          search_init(&searches[i]);
+          g_length1Min=D_L1MIN;
+          m2p_solution(&searches[i],facelets,bestLenArr[i]-1,PROBE_D,PROBE_D);
+          g_length1Min=LENGTH1MIN;
+          record_min2phase(i);
+        }
+      }
+      for(int k=0;k<6;k++)g_axisOrder[k]=k*3;
+    }
+    int after=0;
+    for(int i=0;i<n;i++)after+=bestLenArr[i];
+    if(after>=before)break;
   }
-  STAGE_LOG("stageC");
-  // Stage D: none (budget safety)
   STAGE_LOG("stageD");
   int tot=0;
   for(int i=0;i<n;i++)tot+=outlen[i];
